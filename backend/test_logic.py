@@ -11,6 +11,10 @@ def reset_state():
     """Reset global state before each test"""
     import app
     app.current_state = "UNKNOWN"
+    app.current_reason = ""
+    app.pending_state = None
+    app.pending_since = None
+    app.pending_reason = ""
     yield
 
 class TestValidation:
@@ -75,14 +79,88 @@ class TestHysteresis:
         assert result['recommendation'] == 'OPEN'  #should remain open
     
     def test_hysteresis_closes_on_clearly_bad_conditions(self):
-        """Test that clearly bad conditions trigger CLOSE from OPEN"""
+        """Test that clearly bad conditions trigger CLOSE from OPEN once held"""
         import app
         app.current_state = "OPEN"
-        
-        #clear bad condition (close)
-        result = calculate_recommendation(85, 50, 400)  #too hot
-        
+
+        #clear bad condition - starts pending, commits after the hold time
+        result = calculate_recommendation(85, 50, 400, now=0)  #too hot
+        assert result['recommendation'] == 'OPEN'
+        assert result['pending']['recommendation'] == 'CLOSE'
+
+        result = calculate_recommendation(85, 50, 400, now=app.MIN_HOLD_SECONDS)
         assert result['recommendation'] == 'CLOSE'
+        assert 'pending' not in result
+
+    def test_open_stays_open_inside_band(self):
+        """OPEN only closes past TEMP_MAX + window (80), so 79 stays open"""
+        import app
+        app.current_state = "OPEN"
+
+        result = calculate_recommendation(79, 50, 600, now=0)
+        assert result['recommendation'] == 'OPEN'
+        assert 'pending' not in result
+
+    def test_close_stays_closed_inside_band(self):
+        """CLOSE only opens below TEMP_MAX - window (76), so 77 stays closed"""
+        import app
+        app.current_state = "CLOSE"
+
+        result = calculate_recommendation(77, 50, 600, now=0)
+        assert result['recommendation'] == 'CLOSE'
+        assert 'pending' not in result
+
+    def test_hovering_at_threshold_never_flips(self):
+        """Temp hovering 77.9 / 78 / 78.1 forever never flips either state"""
+        import app
+        for start in ("OPEN", "CLOSE"):
+            app.current_state = start
+            app.pending_state = None
+            for i, t in enumerate([77.9, 78.0, 78.1] * 100):
+                result = calculate_recommendation(t, 50, 600, now=i * 10)
+                assert result['recommendation'] == start
+                assert 'pending' not in result
+
+
+class TestHoldTime:
+    """Test that a state change has to hold for MIN_HOLD_SECONDS"""
+
+    def test_no_flip_before_hold_time(self):
+        import app
+        app.current_state = "OPEN"
+
+        calculate_recommendation(85, 50, 600, now=0)
+        result = calculate_recommendation(85, 50, 600, now=app.MIN_HOLD_SECONDS - 1)
+        assert result['recommendation'] == 'OPEN'
+        assert result['pending']['seconds_remaining'] == 1
+
+    def test_brief_spike_resets_timer(self):
+        """A spike that drops back before the hold time cancels the change"""
+        import app
+        app.current_state = "OPEN"
+
+        calculate_recommendation(85, 50, 600, now=0)       #spike starts
+        result = calculate_recommendation(75, 50, 600, now=60)  #back to normal
+        assert 'pending' not in result
+
+        calculate_recommendation(85, 50, 600, now=100)     #spike again - timer restarts
+        result = calculate_recommendation(85, 50, 600, now=200)  #only 100s held
+        assert result['recommendation'] == 'OPEN'
+
+        result = calculate_recommendation(85, 50, 600, now=100 + app.MIN_HOLD_SECONDS)
+        assert result['recommendation'] == 'CLOSE'
+
+    def test_reopen_also_needs_hold(self):
+        import app
+        app.current_state = "CLOSE"
+
+        result = calculate_recommendation(70, 50, 600, now=0)
+        assert result['recommendation'] == 'CLOSE'
+        assert result['pending']['recommendation'] == 'OPEN'
+
+        result = calculate_recommendation(70, 50, 600, now=app.MIN_HOLD_SECONDS)
+        assert result['recommendation'] == 'OPEN'
+        assert result['reason'] == 'All conditions favorable'
 
 
 class TestStatsCalculation:

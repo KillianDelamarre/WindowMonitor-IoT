@@ -26,6 +26,12 @@ latest_reading = {
 }
 #track current recs state for hysteresis
 current_state = "UNKNOWN" #OPEN / CLOSE / UNKNOWN
+current_reason = ""
+#a state change has to hold this long before it's committed
+pending_state = None
+pending_since = None
+pending_reason = ""
+MIN_HOLD_SECONDS = 180 #3 minutes
 
 #serial port config
 SERIAL_PORT = '/dev/cu.usbserial-022AF20E' #update to whatever local port is
@@ -104,9 +110,12 @@ def health():
     """Health check endpoint"""
     return jsonify({"status": "ok"})
 
-def calculate_recommendation(temp, humidity, air_quality):
-    """Simple decision logic"""
-    global current_state
+def calculate_recommendation(temp, humidity, air_quality, now=None):
+    """Decision logic with threshold hysteresis and a minimum hold time"""
+    global current_state, current_reason, pending_state, pending_since, pending_reason
+
+    if now is None:
+        now = time.time()
 
     #defines the environmental thesholds (can change to whatever)
     TEMP_MIN = 60
@@ -125,17 +134,7 @@ def calculate_recommendation(temp, humidity, air_quality):
 
     #check each condition with hysterisis
     if current_state == "CLOSE":
-        #current closed - need good conditions to open
-        if air_quality < AQ_MIN - AQ_WINDOW:
-            reasons_close.append("Poor air quality")
-        if temp > TEMP_MAX + TEMP_WINDOW:
-            reasons_close.append("Temperature too high")
-        if temp < TEMP_MIN - TEMP_WINDOW:
-            reasons_close.append("Temperature too low")
-        if humidity > HUMIDITY_MAX + HUMIDITY_WINDOW:
-            reasons_close.append("Humidity too high")
-    elif current_state == "OPEN":
-        #current open - need clearly bad conditions to close
+        #current closed - need clearly good conditions to open (stricter limits)
         if air_quality < AQ_MIN + AQ_WINDOW:
             reasons_close.append("Poor air quality")
         if temp > TEMP_MAX - TEMP_WINDOW:
@@ -143,6 +142,16 @@ def calculate_recommendation(temp, humidity, air_quality):
         if temp < TEMP_MIN + TEMP_WINDOW:
             reasons_close.append("Temperature too low")
         if humidity > HUMIDITY_MAX - HUMIDITY_WINDOW:
+            reasons_close.append("Humidity too high")
+    elif current_state == "OPEN":
+        #current open - need clearly bad conditions to close (looser limits)
+        if air_quality < AQ_MIN - AQ_WINDOW:
+            reasons_close.append("Poor air quality")
+        if temp > TEMP_MAX + TEMP_WINDOW:
+            reasons_close.append("Temperature too high")
+        if temp < TEMP_MIN - TEMP_WINDOW:
+            reasons_close.append("Temperature too low")
+        if humidity > HUMIDITY_MAX + HUMIDITY_WINDOW:
             reasons_close.append("Humidity too high")
     else:
         #unknown state (first run) - use standard thesholds
@@ -155,19 +164,41 @@ def calculate_recommendation(temp, humidity, air_quality):
         if humidity > HUMIDITY_MAX:
             reasons_close.append("Humidity too high")
 
-    #makes decisions and gives reason
+    #what the conditions want right now
     if reasons_close:
-        current_state = "CLOSE"
-        return {
-            "recommendation": "CLOSE",
-            "reason": ", ".join(reasons_close)
-        }
+        desired, desired_reason = "CLOSE", ", ".join(reasons_close)
     else:
-        current_state = "OPEN"
-        return {
-            "recommendation": "OPEN",
-            "reason": "All conditions favorable"
+        desired, desired_reason = "OPEN", "All conditions favorable"
+
+    if current_state == "UNKNOWN":
+        #first run - commit right away, nothing to hold against
+        current_state, current_reason = desired, desired_reason
+        pending_state = None
+    elif desired == current_state:
+        #conditions agree with current state - cancel any pending change
+        current_reason = desired_reason
+        pending_state = None
+    else:
+        #conditions want a change - it has to hold for MIN_HOLD_SECONDS first
+        if pending_state != desired:
+            pending_state, pending_since = desired, now
+        pending_reason = desired_reason
+        if now - pending_since >= MIN_HOLD_SECONDS:
+            current_state, current_reason = desired, desired_reason
+            pending_state = None
+
+    result = {
+        "recommendation": current_state,
+        "reason": current_reason
+    }
+    if pending_state is not None:
+        remaining = int(MIN_HOLD_SECONDS - (now - pending_since))
+        result["pending"] = {
+            "recommendation": pending_state,
+            "reason": pending_reason,
+            "seconds_remaining": remaining
         }
+    return result
 
 @app.route('/api/readings')
 def get_readings():
