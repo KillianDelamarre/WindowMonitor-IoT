@@ -7,11 +7,11 @@ Full-stack IoT system with embedded firmware, Flask backend, and React dashboard
 
 ## **Highlights**
 
-- ✅ **Full-stack IoT** - ESP32 firmware → Flask API → React dashboard
-- ✅ **Real hardware** - DHT22 + MQ-135 sensors on ESP32
-- ✅ **Smart logic** - Hysteresis prevents flip-flopping, validation catches bad data
-- ✅ **3 pages** - Live dashboard, history table, analytics charts
-- ✅ **Professional** - SQLite database, unit tests (pytest), CSV export
+- **Full-stack IoT** - ESP32 firmware → Flask API → React dashboard
+- **Real hardware** - DHT22 + MQ-135 sensors on ESP32
+- **Smart logic** - Hysteresis prevents flip-flopping, validation catches bad data
+- **3 pages** - Live dashboard, history table, analytics charts
+- **Professional** - SQLite database, unit tests (pytest), CSV export
 
 ---
 
@@ -175,7 +175,3 @@ docs/             Project screenshots
 ## **License**
 
 MIT
-
----
-
-Built by Killian - Exploring systems engineering and IoT
